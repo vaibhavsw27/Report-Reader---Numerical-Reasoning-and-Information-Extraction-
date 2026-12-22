@@ -1,29 +1,33 @@
 # Report Reader
 
-**Given a short report, can we work out which numbers matter and how to combine them?**
+Each report was **80–500 words long**, and our task was to predict a single number from it. The IIIT Delhi Kaggle challenge gave us 1,195 reports with numerical answers, 1,194 test reports and 14 possible formulas. We had to figure out how many types of reports there were, which formula each type used and which figures belonged in it.
 
-In this IIIT Delhi Kaggle challenge, we had 1,195 reports paired with numerical answers and 1,194 more to predict. Each report type followed one of 14 possible formulas. We had to discover the report types, match each one to a formula, identify its inputs in the text and learn its coefficients from noisy examples.
+## Why context matters
 
-## One report, step by step
+A report might quote last year's results, compare them with a rival's figures and then correct an estimate several paragraphs later. Even two figures for the same organisation and year can mean different things. “Revised from 11 crore to 12 crore” tells us to replace the first figure. “Up from 11 crore last year” tells us the figures belong to different periods.
 
-> The hospital earned Rs 12 crore from inpatient care this year, up from Rs 10 crore last year. It admitted 2,000 inpatients per month.
+Our first model used word frequencies and summary statistics for all the numbers in a report. It struggled because those statistics lost the connection between each number and the words around it. We needed to know **what the number measured, whose figure it was, which period it covered and whether it was still valid**.
 
-The [hospital reader](src/hosp.py) needs this year's revenue and **annual** admissions. It should ignore last year's figure, convert 12 crore to 120 million rupees and multiply 2,000 by 12. The fitted hospital formula then turns those two inputs into a prediction of **5.54**.
+## How we identified the four report types
 
-## Our approach
+We removed digits so that reports with similar topics would group together even when their figures differed. In the [notebook](notebook/report_reader.ipynb), we used TF-IDF to highlight distinctive words and K-means to group reports with similar vocabulary. With four clusters, the most common terms in each group pointed to a clear topic.
 
-Our first model used word frequencies and statistics about all the numbers in a report. It struggled because a number's meaning depends on who it belongs to, when it was recorded and whether it was later corrected.
+| Report type | Words that stood out | Figures we needed |
+| --- | --- | --- |
+| [Company](src/comp.py) | revenue, operating, expenses | Operating profit for three consecutive fiscal years |
+| [Real estate](src/real.py) | apartments, project, units | Total apartments, booked apartments and current price per unit |
+| [Farm cooperative](src/agri.py) | quintal, acre, yield | Yield per acre, price per quintal and cost per acre |
+| [Hospital](src/hosp.py) | inpatient, admissions, hospital | Inpatient revenue and annual admissions |
 
-1. **Group similar reports.** In the [notebook](notebook/report_reader.ipynb), we removed numbers and used TF-IDF and K-means to group reports by vocabulary. Four groups emerged.
-2. **Extract the inputs.** A shared [parser](src/parse.py) reads numbers and units. Each reader checks dates, revisions and ownership before selecting the figures below.
-3. **Fit the formulas.** We compared candidate formulas against known answers and used trimmed least squares to estimate their coefficients, reducing the influence of large errors.
+We built a reader for each type. A shared [parser](src/parse.py) finds numbers and units. Each reader checks the surrounding text to select the right values. We then compared candidate formulas against the known answers and fitted their coefficients using trimmed least squares to limit the effect of large errors.
 
-| Reader | Inputs |
-| --- | --- |
-| [Hospital](src/hosp.py) | Inpatient revenue and annual admissions |
-| [Company](src/comp.py) | Operating profit for three consecutive years |
-| [Farm cooperative](src/agri.py) | Yield per acre, price per quintal and cost per acre |
-| [Real estate](src/real.py) | Total apartments, booked apartments and current price per unit |
+## A hospital report, step by step
+
+> The hospital initially reported inpatient revenue of Rs 11 crore, later revised to Rs 12 crore. It admitted 2,000 inpatients per month.
+
+1. **Keep the revision.** The [hospital reader](src/hosp.py) uses Rs 12 crore and discards the original estimate of Rs 11 crore.
+2. **Convert the units.** Rs 12 crore becomes 120,000,000 rupees. Monthly admissions become 2,000 × 12 = 24,000 annual admissions.
+3. **Calculate the target.** The fitted hospital formula combines those two values to predict **5.54**.
 
 ## Results
 
