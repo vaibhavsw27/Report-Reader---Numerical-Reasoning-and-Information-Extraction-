@@ -1,0 +1,195 @@
+"""Shared fact-labelling helpers used by every extractor."""
+import re
+
+PERIOD_RE = re.compile(r"""
+    \bFY\s?(?P<a1>(?:19|20)\d\d)\s?[-–/]\s?(?P<a2>\d\d)(?!\d)
+  | \b(?P<b1>(?:19|20)\d\d)\s?[-–/]\s?(?P<b2>\d\d)(?!\d)
+  | \bFY\s?(?P<c>(?:19|20)\d\d)\b
+  | \bFY\s?(?P<d>\d\d)\b
+  | (?<!₹)(?<!Rs\s)(?<!Rs\.\s)(?<!INR\s)(?<![\d.,])\b(?P<e>(?:19|20)\d\d)\b(?![.,]\d)(?!\s*(?:crore|cr\b|lakh|million|billion|thousand|%|per\b|rupees))
+""", re.X)
+PREV_RE = re.compile(
+    r"\b(a\s+year\s+(?:earlier|before|ago)|(?:the\s+)?previous\s+(?:year|season|fiscal|financial\s+year)|"
+    r"(?:the\s+)?year\s+before(?!\s+(?:FY|fiscal|financial|the\s+year|\d))|(?:the\s+)?preceding\s+(?:year|season)|prior[\s-]year|(?:the\s+)?prior\s+year|"
+    r"last\s+(?:year|season)|(?:the\s+)?earlier\s+year|comparison\s+year|base(?:line)?\s+year|baseline|"
+    r"year\s+immediately\s+before|one\s+year\s+earlier|(?:a|one)\s+season\s+(?:earlier|before|ago)|"
+    r"previous\s+harvest|last\s+harvest|(?:the\s+)?season\s+before)\b", re.I)
+CUR_RE = re.compile(r"\b(this\s+year|current\s+year|latest\s+year|this\s+season|current\s+season|"
+                    r"the\s+year\s+under\s+review|now)\b", re.I)
+NON_REPORT_YEAR_RE = re.compile(r"\b(?:founded|established|registered|incorporated|set\s+up)\b[^.%;]{0,25}$|"
+                                r"\b(?:launched|since|possession|completion|completed|started|began|built|opened|"
+                                r"commissioned|planned|targeted|expected|due)\s+(?:operations\s+|trading\s+)?"
+                                r"(?:in|by|for|during|from|around)?\s*(?:the\s+)?(?:year\s+)?$", re.I)
+
+
+REL_LABEL_RE = re.compile(r"(?:the\s+|a\s+)?(?:year|fiscal(?:\s+year)?|financial\s+year|season)\s+"
+                          r"(?P<dir>before|prior\s+to|preceding|ahead\s+of|after|following)\s+"
+                          r"(?:the\s+)?(?:(?:fiscal\s+|financial\s+)?year\s+ended\s+(?:[A-Z][a-z]+\s+)?|fiscal\s+|financial\s+year\s+)?$|"
+                          r"(?:the\s+|a\s+)?(?:year|fiscal(?:\s+year)?|financial\s+year|season)\s+"
+                          r"(?P<dir2>before|prior\s+to|preceding|ahead\s+of|after|following)\s*$|"
+                          r"(?:a\s+|one\s+)?year\s+(?P<dir3>earlier|later)\s+than\s+(?:the\s+)?(?:(?:fiscal\s+)?year\s+ended\s+(?:[A-Z][a-z]+\s+)?|fiscal\s+)?$|"
+                          r"(?:the\s+one\s+|the\s+year\s+)?(?:just|immediately|right|straight|directly)\s+(?P<dir4>before|after|preceding|following)\s+(?:the\s+)?(?:(?:fiscal\s+)?year\s+ended\s+(?:[A-Z][a-z]+\s+)?|fiscal\s+)?$|"
+                          r"(?:the\s+)?year\s+that\s+(?P<dir5>followed|preceded|came\s+after|came\s+before)\s+(?:the\s+)?(?:(?:fiscal\s+)?year\s+ended\s+(?:[A-Z][a-z]+\s+)?|fiscal\s+)?$", re.I)
+
+
+LABEL_PREFIX_RE = re.compile(r"(?:the\s+)?(?:(?:fiscal|financial)\s+)?year\s+ended\s+(?:[A-Z][a-z]+\s+)?(?:\d{1,2},?\s+)?$|"
+                             r"(?:fiscal|financial)\s+(?:year\s+)?$", re.I)
+
+
+def period_matches(text):
+    out = []
+    for m in PERIOD_RE.finditer(text):
+        g = m.groupdict()
+        if g["a1"]:
+            y = int(g["a1"][:2] + g["a2"]) if int(g["a2"]) >= int(g["a1"][2:]) else int(g["a1"]) + 1
+        elif g["b1"]:
+            y = int(g["b1"][:2] + g["b2"]) if int(g["b2"]) >= int(g["b1"][2:]) else int(g["b1"]) + 1
+        elif g["c"]:
+            y = int(g["c"])
+        elif g["d"]:
+            y = 2000 + int(g["d"])
+        else:
+            y = int(g["e"])
+        rel = REL_LABEL_RE.search(text[:m.start()])
+        st = m.start()
+        pre = LABEL_PREFIX_RE.search(text[:st])
+        if pre and not rel:
+            st = pre.start()
+        if rel:
+            dr = (rel.group("dir") or rel.group("dir2") or rel.group("dir3") or rel.group("dir4") or rel.group("dir5")).lower()
+            y += -1 if dr in ("before", "preceding", "ahead of", "earlier", "preceded", "came before") or dr.startswith("prior") else 1
+            st = rel.start()
+        out.append((st, m.end(), y))
+    return out
+
+
+CLAUSE_CUT_RE = re.compile(r"[,;:]|\s(?:to|and|when|while|whereas|but|compared|versus|vs\.?|against|from|which|as|"
+                           r"than|after|before|whereas|although|though|up|down)\s", re.I)
+
+
+def near_right(text_right):
+    m = CLAUSE_CUT_RE.search(text_right)
+    return text_right[:m.start()] if m else text_right
+
+
+def local_period(text_right, text_left, prev_owned=False):
+    text_right = near_right(text_right)
+    if prev_owned:
+        owned = len(near_right(text_left))
+        text_left = " " * owned + text_left[owned:]
+    for txt, take_last in ((text_right, False), (text_left, True)):
+        cands = []
+        for a, b, y in period_matches(txt):
+            if take_last and NON_REPORT_YEAR_RE.search(txt[:a]):
+                continue
+            cands.append((a, ("year", y)))
+        for m in PREV_RE.finditer(txt):
+            cands.append((m.start(), ("prev", None)))
+        for m in CUR_RE.finditer(txt):
+            cands.append((m.start(), ("cur", None)))
+        if cands:
+            cands.sort(key=lambda c: c[0])
+            return cands[-1][1] if take_last else cands[0][1]
+    return None
+
+
+SUPERSEDED_RE = re.compile(
+    r"(first|initially|originally|earlier|previously|provisionally)\s+(?:been\s+)?(?:reported|stated|published|"
+    r"announced|given|put|quoted|shown|recorded|estimated|listed)|first\s+reported|superseded|"
+    r"provisional|preliminary|original\s+(?:figure|estimate|number|count|report)\s+(?:of|was)|"
+    r"originally|initially|earlier\s+(?:filing|figure|report|estimate|number|count|statement|disclosure|update)|"
+    r"\bfirst\s+(?:been\s+)?[a-z]+ed\b", re.I)
+REVISED_RE = re.compile(r"revis|correct|restat|updat|replaced\s+by|true\s+(?:count|figure|number)|"
+                        r"reconcil\w*\s+(?:figure|total|count|number)|final\s+(?:figure|count)|now\s+stands", re.I)
+
+
+def revision_status(left, row_label=""):
+    txt = (row_label + " " + left) if row_label else left
+    if row_label:
+        if re.search(r"superseded|first reported|original(?!\))", row_label, re.I) and not re.search(r"revised|replaces", row_label, re.I):
+            return "old"
+        if re.search(r"revised|replaces|corrected|restated", row_label, re.I):
+            return "new"
+    seg = re.split(r"[;:]|\bbut\b|\band\s+(?:that|the|this)\b", left)[-1]
+    if REVISED_RE.search(seg):
+        return "new"
+    if SUPERSEDED_RE.search(seg):
+        return "old"
+    if REVISED_RE.search(left) and not SUPERSEDED_RE.search(seg) and re.search(
+            r"\b(?:figure|number|count|amount|total|value|rate|price)\s+(?:of|is|was|now\s+stands\s+at|stands\s+at|at)\s*$|\bto\s*$", seg, re.I):
+        return "new"
+    return ""
+
+
+RATE_MONTH_RE = re.compile(r"^\W*(?:\w+\s+){0,2}?(?:per|each|every|a)\s+month\b|^\W*monthly\b", re.I)
+RATE_DAY_RE = re.compile(r"^\W*(?:\w+\s+){0,2}?(?:per|each|every|a)\s+day\b|^\W*daily\b", re.I)
+
+
+def rate_of(m):
+    lab = (m.row_label + " " + m.col_header + " " + m.table_header) if m.in_table else ""
+    if m.in_table:
+        if re.search(r"per month|monthly|each month|a month|average .*month", lab, re.I):
+            return "month"
+        if re.search(r"per day|daily|each day|a day|every day", lab, re.I):
+            return "day"
+        return ""
+    if RATE_MONTH_RE.search(m.right):
+        return "month"
+    if RATE_DAY_RE.search(m.right):
+        return "day"
+    tail = m.left[-60:]
+    if re.search(r"\b(monthly|per month|each month|a month)\b[^.]*$", tail, re.I) and not re.search(r"\bannual|\byear(ly)?\s+total", tail, re.I):
+        return "month"
+    if re.search(r"\b(daily|per day|each day|every day|a day)\b[^.]*$", tail, re.I):
+        return "day"
+    return ""
+
+
+PAREN_RES = [
+    re.compile(r",\s*(?:which|that)\s+(?:also\s+|additionally\s+)?(?:include|includes|take\s+in|takes\s+in|carry|carries|cover|covers)\b[^.;]{0,220}?"
+               r"(?:operating[\s-]+(?:expenses?|costs?|cost\s+line|figure)|operating\s+measure)[^,;.]*,", re.I),
+    re.compile(r",\s*(?:which|that|who)\b[^,;]*,", re.I),
+    re.compile(r",\s*(?:covering|including|excluding|net of|a separate|a different|separate|distinct|not)\b[^,;]*,", re.I),
+    re.compile(r",\s*(?:meaning|being|i\.e\.|that is|defined as|calculated as|computed as|struck after)\b[^,;]*,", re.I),
+    re.compile(r",[^,;]*\b(?:combining|combined|comprising|together)\b[^,;]*,", re.I),
+    re.compile(r"[,(]\s*(?:both\s+)?(?:inpatient|outpatient)\s+(?:plus|and|\+|&)\s+(?:inpatient|outpatient)(?:\s+(?:services|care|combined|together))?\s*[,:)]", re.I),
+    re.compile(r"\([^)]*\)"),
+    re.compile(r"\b(?:not|never)\s+(?:counted|included|treated|added|part)\b[^,.;]*", re.I),
+    re.compile(r"\b(?:separate(?:ly)?|distinct|different|apart|outside|excluded|excluding)\s+(?:stream\s+)?(?:from|of|to)?\s*(?:the\s+)?(?:total\s+)?(?:in)?patient revenue\b", re.I),
+]
+
+
+def clean_left(left):
+    s = left
+    for r in PAREN_RES:
+        s = r.sub(" ", s)
+    return s
+
+
+def classify(m, specs):
+    kind = "money" if m.money else ("pct" if m.pct else "count")
+    cands = [s for s in specs if s[1] == kind]
+    if m.in_table:
+        lab = f"{m.row_label} {m.col_header}"
+        best = None
+        for name, _, _, lre in cands:
+            mt = lre.search(lab)
+            if mt and (best is None or mt.start() < best[0]):
+                best = (mt.start(), name)
+        if best is None and m.table_header:
+            for name, _, _, lre in cands:
+                if lre.search(m.table_header):
+                    return name
+        return best[1] if best else None
+    for name, _, rre, _ in cands:
+        if rre is not None and rre.search(m.right):
+            return name
+    for left in (clean_left(m.left), m.left):
+        best = None
+        for name, _, _, lre in cands:
+            for mt in lre.finditer(left):
+                if best is None or mt.end() > best[0]:
+                    best = (mt.end(), name)
+        if best:
+            return best[1]
+    return None
